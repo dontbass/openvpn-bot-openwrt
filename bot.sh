@@ -506,9 +506,11 @@ while true; do
     [ -z "$UPD_ID" ] && continue
     OFFSET=$((UPD_ID + 1))
     echo "$OFFSET" > "$OFFSET_FILE"
-    UPD=$(cat "$TMP_UPD")
+    # Telegram ставит перевод строки после "update_id":N, — склеиваем ответ
+    # в одну строку, иначе построчный grep не видит "message"/"callback_query"
+    UPD=$(tr -d '\r\n' < "$TMP_UPD")
 
-    if echo "$UPD" | grep -q '"update_id":[0-9]*,"callback_query"'; then
+    if echo "$UPD" | grep -q '"update_id": *[0-9]*, *"callback_query"'; then
         CB_ID=$(echo "$UPD" | grep -o '"callback_query":{"id":"[^"]*"' | sed 's/.*"id":"//;s/"$//')
         FROM_ID=$(echo "$UPD" | grep -o '"callback_query":{"id":"[^"]*","from":{"id":[0-9]*' | grep -o '[0-9]*$')
         # Единственный "chat" в callback — message.chat. Старый regex требовал
@@ -520,7 +522,7 @@ while true; do
         DATA=$(echo "$UPD" | grep -o '"data":"[^"]*"' | tail -1 | sed 's/"data":"//;s/"$//')
         dbg "callback from=$FROM_ID chat=$CHAT_ID mid=$MID data=$DATA"
         [ -n "$CB_ID" ] && process_callback "$CHAT_ID" "$FROM_ID" "$DATA" "$CB_ID" "$MID"
-    elif echo "$UPD" | grep -q '"update_id":[0-9]*,"message"'; then
+    elif echo "$UPD" | grep -q '"update_id": *[0-9]*, *"message"'; then
         MID=$(echo "$UPD" | grep -o '"message_id":[0-9]*' | head -1 | grep -o '[0-9]*$')
         FROM_ID=$(echo "$UPD" | grep -o '"from":{"id":[0-9]*' | head -1 | grep -o '[0-9]*$')
         CHAT_ID=$(echo "$UPD" | grep -o '"chat":{"id":-\{0,1\}[0-9]*' | head -1 | grep -o '\-\{0,1\}[0-9]*$')
@@ -528,5 +530,7 @@ while true; do
         case "$TEXT" in /*@*) TEXT=${TEXT%%@*} ;; esac   # /cmd@botname → /cmd
         dbg "message from=$FROM_ID chat=$CHAT_ID text=$TEXT"
         [ -n "$TEXT" ] && [ -n "$CHAT_ID" ] && process_message "$CHAT_ID" "$FROM_ID" "$TEXT" "$MID"
+    else
+        log "WARN skipped update $UPD_ID: $(printf '%s' "$UPD" | cut -c1-200)"
     fi
 done
