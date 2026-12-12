@@ -23,6 +23,15 @@ done
 
 # ─── Сбор параметров ──────────────────────────────────────────────────────────
 
+KEEP_CONFIG=0
+if [ -f "$CONFIG_FILE" ]; then
+    prompt "Найден $CONFIG_FILE. Оставить текущие настройки (обновление)? [Y/n]:"
+    read -r ans
+    case "$ans" in n|N|no|нет) ;; *) KEEP_CONFIG=1 ;; esac
+fi
+
+if [ "$KEEP_CONFIG" = 0 ]; then
+
 echo ""
 echo "========================================"
 echo "  OpenVPN Telegram Bot — Установка"
@@ -76,6 +85,7 @@ read -r SERVER_PROTO
 SERVER_PROTO="${SERVER_PROTO:-$DETECTED_PROTO}"
 
 echo ""
+fi
 
 # ─── Установка файлов ─────────────────────────────────────────────────────────
 
@@ -86,22 +96,44 @@ chmod +x "$INSTALL_DIR/bot.sh"
 
 # ─── Конфиг (простой файл вместо UCI) ────────────────────────────────────────
 
-info "Записываем конфиг..."
-cat > "$CONFIG_FILE" << CONF
+if [ "$KEEP_CONFIG" = 0 ]; then
+    info "Записываем конфиг..."
+    umask 077
+    cat > "$CONFIG_FILE" << CONF
 TOKEN="$BOT_TOKEN"
 ADMIN_IDS="$ADMIN_IDS"
 HOST="$SERVER_HOST"
 PORT="$SERVER_PORT"
 PROTO="$SERVER_PROTO"
+# DEBUG=1   # подробный лог входящих сообщений
 CONF
-chmod 600 "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
+else
+    info "Оставляем текущий конфиг."
+    BOTNAME=$(. "$CONFIG_FILE"; curl -s "https://api.telegram.org/bot$TOKEN/getMe" | grep -o '"username":"[^"]*"' | sed 's/"username":"//;s/"//')
+fi
 
 # ─── CRL ──────────────────────────────────────────────────────────────────────
 
-if ! grep -q 'crl-verify' /etc/openvpn/server.conf; then
+# Без crl-verify отзыв сертификатов ни на что не влияет.
+# CRL выпускаем на 10 лет: по умолчанию easyrsa даёт 180 дней, после чего
+# OpenVPN начинает отклонять ВСЕХ клиентов. Бот дополнительно перевыпускает CRL
+# при старте и раз в неделю.
+info "Выпускаем CRL..."
+(cd /etc/openvpn && EASYRSA_PKI=/etc/openvpn/pki EASYRSA_CRL_DAYS=3650 easyrsa --batch gen-crl >/dev/null 2>&1) \
+    && chmod 644 /etc/openvpn/pki/crl.pem \
+    || echo "[!] Не удалось выпустить CRL (easyrsa gen-crl)"
+
+if ! grep -q '^crl-verify' /etc/openvpn/server.conf; then
     info "Добавляем crl-verify в server.conf..."
     echo "crl-verify /etc/openvpn/pki/crl.pem" >> /etc/openvpn/server.conf
-    cd /etc/openvpn && easyrsa --batch gen-crl 2>/dev/null || true
+    echo "[!] Чтобы отзыв начал работать, OpenVPN нужно перезапустить (активные подключения оборвутся)."
+    prompt "Перезапустить OpenVPN сейчас? [Y/n]:"
+    read -r ans
+    case "$ans" in
+        n|N|no|нет) echo "    Позже: /etc/init.d/openvpn restart" ;;
+        *) /etc/init.d/openvpn restart && info "OpenVPN перезапущен." ;;
+    esac
 fi
 
 # ─── Init script ──────────────────────────────────────────────────────────────
@@ -129,7 +161,7 @@ chmod +x "$INIT_SCRIPT"
 
 info "Включаем автозапуск и запускаем бота..."
 "$INIT_SCRIPT" enable
-"$INIT_SCRIPT" start
+"$INIT_SCRIPT" restart   # restart, а не start — чтобы при обновлении подхватилась новая версия
 
 echo ""
 echo "========================================"
